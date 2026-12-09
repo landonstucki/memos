@@ -58,6 +58,23 @@ jobs:
       - name: Server and API tests
         run: go test -race ./server/...
 
+  infrastructure:
+    name: Infrastructure check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.10"
+
+      - name: Format and validate
+        working-directory: deploy/terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+
   docker-image:
     name: Docker image
     runs-on: ubuntu-latest
