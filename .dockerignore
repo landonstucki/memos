@@ -25,3 +25,6 @@ coverage.out
 /.vscode/
 /.claude/
 **/.DS_Store
+
+# Deployment files for this fork; not part of the image
+/deploy/
