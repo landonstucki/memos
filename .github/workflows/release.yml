@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag to deploy (a commit SHA that Build has pushed). Empty = the latest commit on main.
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to EC2
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      IMAGE_TAG: ${{ inputs.image_tag || github.event.workflow_run.head_sha || github.sha }}
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Check settings
+        run: |
+          if [ -z "$TF_STATE_BUCKET" ]; then
+            echo "::error::Repository variable TF_STATE_BUCKET is not set. See deploy/README.md."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Make sure the state bucket exists
+        run: |
+          if aws s3api head-bucket --bucket "$TF_STATE_BUCKET" 2>/dev/null; then
+            echo "State bucket $TF_STATE_BUCKET exists"
+          else
+            echo "Creating state bucket $TF_STATE_BUCKET"
+            if [ "$AWS_REGION" = "us-east-1" ]; then
+              aws s3api create-bucket --bucket "$TF_STATE_BUCKET"
+            else
+              aws s3api create-bucket --bucket "$TF_STATE_BUCKET" \
+                --create-bucket-configuration "LocationConstraint=$AWS_REGION"
+            fi
+            aws s3api put-public-access-block --bucket "$TF_STATE_BUCKET" \
+              --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+            aws s3api put-bucket-versioning --bucket "$TF_STATE_BUCKET" \
+              --versioning-configuration Status=Enabled
+          fi
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.10"
+          terraform_wrapper: false
+
+      - name: Terraform init
+        working-directory: deploy/terraform
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=memos/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION"
+
+      - name: Terraform apply
+        working-directory: deploy/terraform
+        env:
+          TF_VAR_aws_region: ${{ env.AWS_REGION }}
+          TF_VAR_image: ${{ secrets.DOCKERHUB_USERNAME }}/memos:${{ env.IMAGE_TAG }}
+        run: terraform apply -input=false -auto-approve
+
+      - name: Read the site address
+        id: site
+        working-directory: deploy/terraform
+        run: echo "url=$(terraform output -raw app_url)" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test the live site
+        run: SMOKE_ATTEMPTS=60 SMOKE_DELAY=10 bash deploy/smoke.sh "${{ steps.site.outputs.url }}" "$IMAGE_TAG"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Released"
+            echo "- Site: ${{ steps.site.outputs.url }}"
+            echo "- Image tag: \`$IMAGE_TAG\`"
+          } >> "$GITHUB_STEP_SUMMARY"

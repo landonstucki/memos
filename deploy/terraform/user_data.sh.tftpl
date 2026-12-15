@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euxo pipefail
+
+dnf install -y docker
+systemctl enable --now docker
+
+cat > /etc/memos.env <<'MEMOS_ENV'
+MEMOS_INSTANCE_URL=${instance_url}
+MEMOS_ENV
+
+for attempt in 1 2 3 4 5 6; do
+  if docker pull "${image}"; then
+    break
+  fi
+  if [ "$attempt" = 6 ]; then
+    echo "Could not pull ${image}"
+    exit 1
+  fi
+  sleep 10
+done
+
+docker run -d \
+  --name memos \
+  --restart unless-stopped \
+  --env-file /etc/memos.env \
+  -p 80:5230 \
+  -v memos-data:/var/opt/memos \
+  "${image}"

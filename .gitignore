@@ -24,3 +24,9 @@ dist/
 # when --config.store-dir is set without an existing store; it contains a
 # symlink back to the workspace.
 .pnpm-store/
+
+# Terraform working files (deploy/terraform)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
